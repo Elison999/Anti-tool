@@ -1,0 +1,978 @@
+-- Rayfield ESP & Aimbot Script para Mobile
+local OrionLib = loadstring(game:HttpGet(('https://raw.githubusercontent.com/jensonhirst/Orion/main/source')))()
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+
+-- Variáveis
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local humanoidRootPart = character:WaitForChild("HumanoidRootPart")
+
+local ESPEnabled = false
+local AimbotEnabled = false
+local AutoShootEnabled = false
+local PingPredictionEnabled = false
+local PingMS = 100
+local FOVRadius = 100
+local targetPlayer = nil
+local espConnections = {}
+local fovCircle = nil
+local aimButton = nil
+
+local hitboxEnabled = false
+local hitboxSize = 10
+local updateThread = nil
+
+-- Criar GUI
+local Window = Rayfield:CreateWindow({
+    Name = "Assasinos vs xerifos - Bridge Hub",
+    LoadingTitle = "Loading",
+    LoadingSubtitle = "by darker9899",
+    ConfigurationSaving = {
+        Enabled = true,
+        FolderName = "ESPAimbot",
+        FileName = "config"
+    },
+    Discord = {
+        Enabled = false
+    },
+    KeySystem = false
+})
+
+local MainTab = Window:CreateTab("Main", 4483362458)
+local HitboxTab = Window:CreateTab("Hitbox", 4483362458) -- Título, Imagem
+
+-- Função para expandir hitboxes
+local function expandHitboxes()
+    for _, player in pairs(game.Players:GetPlayers()) do
+        if player ~= game.Players.LocalPlayer and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+            local rootPart = player.Character.HumanoidRootPart
+            
+            -- Criar ou atualizar hitbox
+            if not rootPart:FindFirstChild("HitboxExpander") then
+                local hitbox = Instance.new("Part")
+                hitbox.Name = "HitboxExpander"
+                hitbox.Shape = Enum.PartType.Block
+                hitbox.Material = Enum.Material.Neon
+                hitbox.BrickColor = BrickColor.new("Really red")
+                hitbox.Anchored = true
+                hitbox.CanCollide = false
+                hitbox.Transparency = 0.8
+                hitbox.CFrame = rootPart.CFrame
+                hitbox.Parent = rootPart
+                
+                -- Soldar a hitbox ao jogador
+                local weld = Instance.new("WeldConstraint")
+                weld.Part0 = rootPart
+                weld.Part1 = hitbox
+                weld.Parent = rootPart
+            end
+            
+            -- Atualizar tamanho da hitbox
+            local hitbox = rootPart:FindFirstChild("HitboxExpander")
+            if hitbox then
+                hitbox.Size = Vector3.new(hitboxSize, hitboxSize, hitboxSize)
+                hitbox.CFrame = rootPart.CFrame
+            end
+        end
+    end
+end
+
+-- Função para remover hitboxes
+local function removeHitboxes()
+    for _, player in pairs(game.Players:GetPlayers()) do
+        if player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+            local rootPart = player.Character.HumanoidRootPart
+            local hitbox = rootPart:FindFirstChild("HitboxExpander")
+            if hitbox then
+                hitbox:Destroy()
+            end
+        end
+    end
+end
+
+-- Função para criar outline ESP
+local function createESP(player)
+    if player == LocalPlayer or not player.Character or not player.Character:FindFirstChild("HumanoidRootPart") then
+        return
+    end
+    
+    local character = player.Character
+    local humanoidRootPart = character.HumanoidRootPart
+    
+    -- Criar highlight
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "ESPHighlight"
+    highlight.Adornee = character
+    highlight.FillColor = Color3.fromRGB(173, 216, 230) -- Azul claro
+    highlight.FillTransparency = 0.8
+    highlight.OutlineColor = Color3.fromRGB(173, 216, 230)
+    highlight.OutlineTransparency = 0
+    highlight.Parent = character
+    
+    return highlight
+end
+
+-- Função para remover ESP
+local function removeESP(player)
+    if player.Character and player.Character:FindFirstChild("ESPHighlight") then
+        player.Character.ESPHighlight:Destroy()
+    end
+end
+
+-- Função para atualizar cor do ESP
+local function updateESPColor(player, color)
+    if player.Character and player.Character:FindFirstChild("ESPHighlight") then
+        local highlight = player.Character.ESPHighlight
+        highlight.FillColor = color
+        highlight.OutlineColor = color
+    end
+end
+
+-- Função para verificar se o player está no FOV
+local function isPlayerInFOV(player)
+    if not player.Character or not player.Character:FindFirstChild("HumanoidRootPart") then
+        return false
+    end
+    
+    local character = player.Character
+    local humanoidRootPart = character.HumanoidRootPart
+    local screenPos, onScreen = Camera:WorldToViewportPoint(humanoidRootPart.Position)
+    
+    if not onScreen then
+        return false
+    end
+    
+    local centerX, centerY = Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2
+    local distance = math.sqrt((screenPos.X - centerX)^2 + (screenPos.Y - centerY)^2)
+    
+    return distance <= FOVRadius
+end
+
+-- Função para calcular posição com ping prediction
+local function getPredictedPosition(player)
+    if not player.Character or not player.Character:FindFirstChild("HumanoidRootPart") or not player.Character:FindFirstChild("Humanoid") then
+        return nil
+    end
+    
+    local humanoidRootPart = player.Character.HumanoidRootPart
+    local humanoid = player.Character.Humanoid
+    
+    if not PingPredictionEnabled then
+        return humanoidRootPart.Position
+    end
+    
+    -- Calcular velocidade atual do player
+    local velocity = humanoidRootPart.AssemblyLinearVelocity
+    
+    -- Se o player não está se movendo, retorna posição atual
+    if velocity.Magnitude < 1 then
+        return humanoidRootPart.Position
+    end
+    
+    -- Calcular tempo de predição baseado no ping
+    local predictionTime = PingMS / 1000 -- Converter ms para segundos
+    
+    -- Calcular posição futura
+    local currentPosition = humanoidRootPart.Position
+    local predictedPosition = currentPosition + (velocity * predictionTime)
+    
+    return predictedPosition
+end
+local function hasLineOfSight(targetPosition)
+    if not LocalPlayer.Character or not LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
+        return false
+    end
+    
+    local origin = LocalPlayer.Character.HumanoidRootPart.Position
+    local direction = (targetPosition - origin).Unit * (targetPosition - origin).Magnitude
+    
+    local raycastParams = RaycastParams.new()
+    raycastParams.FilterType = Enum.RaycastFilterType.Blacklist
+    raycastParams.FilterDescendantsInstances = {LocalPlayer.Character}
+    
+    local raycastResult = Workspace:Raycast(origin, direction, raycastParams)
+    
+    if raycastResult then
+        local hit = raycastResult.Instance
+        local hitCharacter = hit.Parent
+        
+        -- Verifica se acertou o character do target
+        if hitCharacter and hitCharacter:FindFirstChild("Humanoid") then
+            local player = Players:GetPlayerFromCharacter(hitCharacter)
+            if player and targetPlayer and player == targetPlayer then
+                return true
+            end
+        end
+    end
+    
+    return false
+end
+
+-- Função para verificar se há linha de visão com raycast
+local function hasLineOfSight(targetPosition)
+    if not LocalPlayer.Character or not LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
+        return false
+    end
+    
+    local origin = LocalPlayer.Character.HumanoidRootPart.Position
+    local direction = (targetPosition - origin).Unit * (targetPosition - origin).Magnitude
+    
+    local raycastParams = RaycastParams.new()
+    raycastParams.FilterType = Enum.RaycastFilterType.Blacklist
+    raycastParams.FilterDescendantsInstances = {LocalPlayer.Character}
+    
+    local raycastResult = Workspace:Raycast(origin, direction, raycastParams)
+    
+    if raycastResult then
+        local hit = raycastResult.Instance
+        local hitCharacter = hit.Parent
+        
+        -- Verifica se acertou o character do target
+        if hitCharacter and hitCharacter:FindFirstChild("Humanoid") then
+            local player = Players:GetPlayerFromCharacter(hitCharacter)
+            if player and targetPlayer and player == targetPlayer then
+                return true
+            end
+        end
+    end
+    
+    return false
+end
+
+-- Função para executar auto shoot
+local function executeAutoShoot()
+    if targetPlayer and targetPlayer.Character and targetPlayer.Character:FindFirstChild("HumanoidRootPart") then
+        local targetPosition = getPredictedPosition(targetPlayer)
+        if not targetPosition then return false end
+        
+        -- Verifica se há linha de visão (usa posição atual para raycast, mas atira na predição)
+        local currentPosition = targetPlayer.Character.HumanoidRootPart.Position
+        if hasLineOfSight(currentPosition) then
+            local currentTool = LocalPlayer.Character:FindFirstChildOfClass("Tool")
+            if currentTool and currentTool:FindFirstChild("GunServer") and currentTool.GunServer:FindFirstChild("GunStart") then
+                local args = {
+                    [1] = 1,
+                    [2] = targetPosition -- Usa posição predita
+                }
+                currentTool.GunServer.GunStart:FireServer(unpack(args))
+                return true
+            end
+        end
+    end
+    return false
+end
+local function getClosestPlayerInFOV()
+    local closestPlayer = nil
+    local closestDistance = math.huge
+    local centerX, centerY = Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2
+    
+    for _, player in pairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+            if isPlayerInFOV(player) then
+                local screenPos = Camera:WorldToViewportPoint(player.Character.HumanoidRootPart.Position)
+                local distance = math.sqrt((screenPos.X - centerX)^2 + (screenPos.Y - centerY)^2)
+                
+                if distance < closestDistance then
+                    closestDistance = distance
+                    closestPlayer = player
+                end
+            end
+        end
+    end
+    
+    return closestPlayer
+end
+
+-- Função para criar círculo FOV
+local function createFOVCircle()
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "FOVCircleGui"
+    screenGui.Parent = CoreGui
+    screenGui.ResetOnSpawn = false
+    
+    local circle = Instance.new("Frame")
+    circle.Name = "FOVCircle"
+    circle.AnchorPoint = Vector2.new(0.5, 0.5)
+    circle.Position = UDim2.new(0.5, 0, 0.5, 0)
+    circle.Size = UDim2.new(0, FOVRadius * 2, 0, FOVRadius * 2)
+    circle.BackgroundTransparency = 1
+    circle.Parent = screenGui
+    
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(1, 0)
+    corner.Parent = circle
+    
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(255, 255, 255)
+    stroke.Thickness = 2
+    stroke.Transparency = 0.5
+    stroke.Parent = circle
+    
+    return screenGui
+end
+
+-- Função para criar botão de aim arrastável
+local function createAimButton()
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "AimButtonGui"
+    screenGui.Parent = CoreGui
+    screenGui.ResetOnSpawn = false
+    
+    local button = Instance.new("TextButton")
+    button.Name = "AimButton"
+    button.Size = UDim2.new(0, 120, 0, 120)
+    button.Position = UDim2.new(1, -80, 0.5, -30)
+    button.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+    button.Text = "Shoot"
+    button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    button.TextScaled = true
+    button.Font = Enum.Font.SourceSansBold
+    button.Parent = screenGui
+    
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(1, 0)
+    corner.Parent = button
+    
+    -- Tornar arrastável
+    local dragging = false
+    local dragStart = nil
+    local startPos = nil
+    
+    button.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = button.Position
+        end
+    end)
+    
+    button.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            button.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+    
+    button.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+    
+    -- Função de atirar
+    button.MouseButton1Click:Connect(function()
+        if targetPlayer and targetPlayer.Character and targetPlayer.Character:FindFirstChild("HumanoidRootPart") then
+            local targetPosition = getPredictedPosition(targetPlayer)
+            if targetPosition then
+                local currentTool = LocalPlayer.Character:FindFirstChildOfClass("Tool")
+                if currentTool and currentTool:FindFirstChild("GunServer") and currentTool.GunServer:FindFirstChild("GunStart") then
+                    local args = {
+                        [1] = 1,
+                        [2] = targetPosition -- Usa posição predita
+                    }
+                    currentTool.GunServer.GunStart:FireServer(unpack(args))
+                end
+            end
+        end
+    end)
+    
+    return screenGui
+end
+
+-- Toggle ESP
+local ESPToggle = MainTab:CreateToggle({
+    Name = "ESP Azul Claro",
+    CurrentValue = false,
+    Flag = "ESP",
+    Callback = function(Value)
+        ESPEnabled = Value
+        
+        if ESPEnabled then
+            -- Função para atualizar ESP
+            local function updateAllESP()
+                for _, player in pairs(Players:GetPlayers()) do
+                    if player ~= LocalPlayer then
+                        removeESP(player) -- Remove o ESP antigo
+                        createESP(player) -- Cria novo ESP
+                    end
+                end
+            end
+            
+            -- Criar ESP inicial
+            updateAllESP()
+            
+            -- Loop de atualização do ESP a cada 2 segundos
+            espConnections.ESPUpdateLoop = task.spawn(function()
+                while ESPEnabled do
+                    wait(2) -- Atualiza a cada 2 segundos
+                    if ESPEnabled then
+                        updateAllESP()
+                    end
+                end
+            end)
+            
+            -- Conectar para novos players
+            espConnections.PlayerAdded = Players.PlayerAdded:Connect(function(player)
+                if ESPEnabled then
+                    player.CharacterAdded:Connect(function()
+                        wait(1)
+                        createESP(player)
+                    end)
+                end
+            end)
+            
+            espConnections.PlayerRemoving = Players.PlayerRemoving:Connect(function(player)
+                removeESP(player)
+            end)
+        else
+            -- Remover ESP de todos os players
+            for _, player in pairs(Players:GetPlayers()) do
+                removeESP(player)
+            end
+            
+            -- Desconectar eventos
+            for name, connection in pairs(espConnections) do
+                if name == "ESPUpdateLoop" then
+                    -- Para a corrotina
+                    task.cancel(connection)
+                else
+                    -- Desconecta eventos normais
+                    connection:Disconnect()
+                end
+            end
+            espConnections = {}
+        end
+    end,
+})
+
+-- Toggle Aimbot
+local AimbotToggle = MainTab:CreateToggle({
+    Name = "Aimbot FOV",
+    CurrentValue = false,
+    Flag = "Aimbot",
+    Callback = function(Value)
+        AimbotEnabled = Value
+        
+        if AimbotEnabled then
+            -- Criar círculo FOV
+            fovCircle = createFOVCircle()
+            -- Criar botão de aim
+            aimButton = createAimButton()
+            
+            -- Loop principal do aimbot
+            espConnections.AimbotLoop = RunService.Heartbeat:Connect(function()
+                if AimbotEnabled and ESPEnabled then
+                    local closestPlayer = getClosestPlayerInFOV()
+                    
+                    -- Resetar cores de todos os players
+                    for _, player in pairs(Players:GetPlayers()) do
+                        if player ~= LocalPlayer then
+                            updateESPColor(player, Color3.fromRGB(173, 216, 230)) -- Azul claro
+                        end
+                    end
+                    
+                    -- Destacar target em vermelho
+                    if closestPlayer then
+                        targetPlayer = closestPlayer
+                        updateESPColor(closestPlayer, Color3.fromRGB(255, 0, 0)) -- Vermelho
+                        
+                        -- Auto shoot se ativado
+                        if AutoShootEnabled then
+                            executeAutoShoot()
+                        end
+                    else
+                        targetPlayer = nil
+                    end
+                end
+            end)
+        else
+            -- Limpar tudo
+            if fovCircle then
+                fovCircle:Destroy()
+                fovCircle = nil
+            end
+            if aimButton then
+                aimButton:Destroy()
+                aimButton = nil
+            end
+            if espConnections.AimbotLoop then
+                espConnections.AimbotLoop:Disconnect()
+                espConnections.AimbotLoop = nil
+            end
+            targetPlayer = nil
+            
+            -- Resetar cores do ESP
+            if ESPEnabled then
+                for _, player in pairs(Players:GetPlayers()) do
+                    if player ~= LocalPlayer then
+                        updateESPColor(player, Color3.fromRGB(173, 216, 230)) -- Azul claro
+                    end
+                end
+            end
+        end
+    end,
+})
+
+-- Toggle Ping Prediction
+local PingToggle = MainTab:CreateToggle({
+    Name = "Ping Prediction",
+    CurrentValue = false,
+    Flag = "PingPrediction",
+    Callback = function(Value)
+        PingPredictionEnabled = Value
+    end,
+})
+
+-- Slider Ping MS
+local PingSlider = MainTab:CreateSlider({
+    Name = "Ping (MS)",
+    Range = {50, 200},
+    Increment = 5,
+    CurrentValue = 100,
+    Flag = "PingMS",
+    Callback = function(Value)
+        PingMS = Value
+    end,
+})
+
+-- Toggle Auto Shoot
+local AutoShootToggle = MainTab:CreateToggle({
+    Name = "Auto Shoot com Raycast",
+    CurrentValue = false,
+    Flag = "AutoShoot",
+    Callback = function(Value)
+        AutoShootEnabled = Value
+    end,
+})
+
+-- Slider FOV
+local FOVSlider = MainTab:CreateSlider({
+    Name = "Tamanho do FOV",
+    Range = {50, 300},
+    Increment = 10,
+    CurrentValue = 100,
+    Flag = "FOVSize",
+    Callback = function(Value)
+        FOVRadius = Value
+        
+        -- Atualizar círculo FOV se existir
+        if fovCircle and fovCircle:FindFirstChild("FOVCircle") then
+            fovCircle.FOVCircle.Size = UDim2.new(0, FOVRadius * 2, 0, FOVRadius * 2)
+        end
+    end,
+})
+
+-- Toggle Hitbox Expander
+local HitboxToggle = HitboxTab:CreateToggle({
+   Name = "Hitbox Expander",
+   CurrentValue = false,
+   Flag = "HitboxToggle",
+   Callback = function(Value)
+       hitboxEnabled = Value
+       
+       if hitboxEnabled then
+           -- Iniciar thread de atualização
+           updateThread = task.spawn(function()
+               while hitboxEnabled do
+                   expandHitboxes()
+                   task.wait(2) -- Atualizar a cada 2 segundos
+               end
+           end)
+           
+           Rayfield:Notify({
+               Title = "Hitbox Expander",
+               Content = "Ativado!",
+               Duration = 3,
+               Image = 4483362458,
+           })
+       else
+           -- Parar thread e remover hitboxes
+           if updateThread then
+               task.cancel(updateThread)
+               updateThread = nil
+           end
+           removeHitboxes()
+           
+           Rayfield:Notify({
+               Title = "Hitbox Expander",
+               Content = "Desativado!",
+               Duration = 3,
+               Image = 4483362458,
+           })
+       end
+   end,
+})
+
+-- Slider para tamanho da hitbox
+local HitboxSlider = HitboxTab:CreateSlider({
+   Name = "Tamanho da Hitbox",
+   Range = {5, 50},
+   Increment = 1,
+   Suffix = " studs",
+   CurrentValue = 10,
+   Flag = "HitboxSize",
+   Callback = function(Value)
+       hitboxSize = Value
+       
+       -- Se as hitboxes estão ativas, atualizar imediatamente
+       if hitboxEnabled then
+           expandHitboxes()
+       end
+       
+       Rayfield:Notify({
+           Title = "Hitbox Size",
+           Content = "Tamanho alterado para " .. Value .. " studs",
+           Duration = 2,
+           Image = 4483362458,
+       })
+   end,
+})
+
+-- Limpar hitboxes ao sair
+game.Players.PlayerRemoving:Connect(function(player)
+    if player == game.Players.LocalPlayer then
+        removeHitboxes()
+    end
+end)
+
+-- Detectar quando novos jogadores entram
+game.Players.PlayerAdded:Connect(function(player)
+    player.CharacterAdded:Connect(function(character)
+        task.wait(2) -- Aguardar o personagem carregar completamente
+        if hitboxEnabled then
+            expandHitboxes()
+        end
+    end)
+end)
+
+-- Atualizar quando personagens renascem
+for _, player in pairs(game.Players:GetPlayers()) do
+    if player ~= game.Players.LocalPlayer then
+        player.CharacterAdded:Connect(function(character)
+            task.wait(2)
+            if hitboxEnabled then
+                expandHitboxes()
+            end
+        end)
+    end
+end
+
+-- Limpar ao sair
+Players.PlayerRemoving:Connect(function(player)
+    if player == LocalPlayer then
+        if fovCircle then fovCircle:Destroy() end
+        if aimButton then aimButton:Destroy() end
+        for name, connection in pairs(espConnections) do
+            if name == "ESPUpdateLoop" then
+                task.cancel(connection)
+            else
+                connection:Disconnect()
+            end
+        end
+    end
+end)
+
+-- Orion Interface Library
+local OrionLib = loadstring(game:HttpGet(('https://raw.githubusercontent.com/shlexware/Orion/main/source')))()
+
+-- Services
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+
+-- Variables
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local humanoidRootPart = character:WaitForChild("HumanoidRootPart")
+
+-- Toggle states
+local antiToolEnabled = false
+local detectionConnection
+local teammatesList = {} -- Store detected teammates
+local detectionDistance = 20
+local teleportDistance = 1
+local teammateDistance = 4
+
+-- Create Window
+local Window = OrionLib:MakeWindow({
+    Name = "Anti-Tool Detector",
+    HidePremium = false,
+    SaveConfig = true,
+    ConfigFolder = "AntiToolConfig"
+})
+
+-- Create Tab
+local MainTab = Window:MakeTab({
+    Name = "Principal",
+    Icon = "rbxassetid://4483345998",
+    PremiumOnly = false
+})
+
+-- Create Section
+local MainSection = MainTab:AddSection({
+    Name = "Detector Anti-Tool"
+})
+
+-- Function to detect teammates (players within 4 studs)
+local function detectTeammates()
+    if not antiToolEnabled then return end
+    
+    for _, otherPlayer in pairs(Players:GetPlayers()) do
+        if otherPlayer ~= player and otherPlayer.Character then
+            local otherHRP = otherPlayer.Character:FindFirstChild("HumanoidRootPart")
+            
+            if otherHRP then
+                local distance = (humanoidRootPart.Position - otherHRP.Position).Magnitude
+                
+                -- If player is within teammate distance, consider them a teammate
+                if distance <= teammateDistance then
+                    if not teammatesList[otherPlayer.Name] then
+                        teammatesList[otherPlayer.Name] = true
+                        
+                        OrionLib:MakeNotification({
+                            Name = "Aliado Detectado",
+                            Content = otherPlayer.Name .. " foi adicionado ao time",
+                            Image = "rbxassetid://4483345998",
+                            Time = 3
+                        })
+                    end
+                else
+                    -- Remove from teammates if they move away
+                    if teammatesList[otherPlayer.Name] and distance > 10 then
+                        teammatesList[otherPlayer.Name] = nil
+                        
+                        OrionLib:MakeNotification({
+                            Name = "Aliado Removido",
+                            Content = otherPlayer.Name .. " foi removido do time",
+                            Image = "rbxassetid://4483345998",
+                            Time = 3
+                        })
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Detector function
+local function detectToolUsers()
+    if not antiToolEnabled then return end
+    
+    -- First detect teammates
+    detectTeammates()
+    
+    for _, otherPlayer in pairs(Players:GetPlayers()) do
+        if otherPlayer ~= player and otherPlayer.Character then
+            local otherHRP = otherPlayer.Character:FindFirstChild("HumanoidRootPart")
+            local otherHumanoid = otherPlayer.Character:FindFirstChild("Humanoid")
+            
+            if otherHRP and otherHumanoid then
+                -- Check distance
+                local distance = (humanoidRootPart.Position - otherHRP.Position).Magnitude
+                
+                if distance <= detectionDistance then
+                    -- Check if player is using a tool
+                    local equippedTool = otherHumanoid:FindFirstChildOfClass("Tool")
+                    
+                    if equippedTool then
+                        -- Check if player is a teammate (don't teleport from teammates)
+                        if not teammatesList[otherPlayer.Name] then
+                            -- Teleport player backwards
+                            local currentPos = humanoidRootPart.Position
+                            local lookDirection = humanoidRootPart.CFrame.LookVector
+                            local backwardPos = currentPos - (lookDirection * teleportDistance)
+                            
+                            -- Create smooth teleport
+                            local teleportInfo = TweenInfo.new(
+                                0.2, -- Duration
+                                Enum.EasingStyle.Quad,
+                                Enum.EasingDirection.Out,
+                                0,
+                                false,
+                                0
+                            )
+                            
+                            local tween = TweenService:Create(
+                                humanoidRootPart,
+                                teleportInfo,
+                                {Position = backwardPos}
+                            )
+                            
+                            tween:Play()
+                            
+                            -- Notification
+                            OrionLib:MakeNotification({
+                                Name = "Inimigo Detectado!",
+                                Content = otherPlayer.Name .. " está usando " .. equippedTool.Name,
+                                Image = "rbxassetid://4483345998",
+                                Time = 3
+                            })
+                        else
+                            -- Notify that teammate has tool but don't teleport
+                            OrionLib:MakeNotification({
+                                Name = "Aliado com Tool",
+                                Content = otherPlayer.Name .. " (aliado) está usando " .. equippedTool.Name,
+                                Image = "rbxassetid://4483345998",
+                                Time = 2
+                            })
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Update character references when respawning
+player.CharacterAdded:Connect(function(newCharacter)
+    character = newCharacter
+    humanoidRootPart = character:WaitForChild("HumanoidRootPart")
+    -- Clear teammates list on respawn
+    teammatesList = {}
+end)
+
+-- Anti-Tool Toggle
+MainTab:AddToggle({
+    Name = "Detector Anti-Tool",
+    Default = false,
+    Callback = function(Value)
+        antiToolEnabled = Value
+        
+        if antiToolEnabled then
+            -- Start detection
+            detectionConnection = RunService.Heartbeat:Connect(detectToolUsers)
+            
+            OrionLib:MakeNotification({
+                Name = "Detector Ativado",
+                Content = "Monitorando tools (" .. detectionDistance .. " studs) e aliados (" .. teammateDistance .. " studs)",
+                Image = "rbxassetid://4483345998",
+                Time = 4
+            })
+        else
+            -- Stop detection
+            if detectionConnection then
+                detectionConnection:Disconnect()
+                detectionConnection = nil
+            end
+            
+            OrionLib:MakeNotification({
+                Name = "Detector Desativado",
+                Content = "Detector e sistema de aliados desligados",
+                Image = "rbxassetid://4483345998",
+                Time = 3
+            })
+            
+            -- Clear teammates list
+            teammatesList = {}
+        end
+    end    
+})
+
+-- Settings Section
+local SettingsSection = MainTab:AddSection({
+    Name = "Configurações"
+})
+
+-- Distance sliders
+MainTab:AddSlider({
+    Name = "Distância de Detecção",
+    Min = 5,
+    Max = 50,
+    Default = 20,
+    Color = Color3.fromRGB(255,255,255),
+    Increment = 5,
+    ValueName = " studs",
+    Callback = function(Value)
+        detectionDistance = Value
+    end    
+})
+
+MainTab:AddSlider({
+    Name = "Distância do Teleporte",
+    Min = 5,
+    Max = 30,
+    Default = 10,
+    Color = Color3.fromRGB(255,255,255),
+    Increment = 5,
+    ValueName = " studs",
+    Callback = function(Value)
+        teleportDistance = Value
+    end    
+})
+
+MainTab:AddSlider({
+    Name = "Distância de Aliados",
+    Min = 2,
+    Max = 10,
+    Default = 4,
+    Color = Color3.fromRGB(255,255,255),
+    Increment = 1,
+    ValueName = " studs",
+    Callback = function(Value)
+        teammateDistance = Value
+    end    
+})
+
+-- Button to clear teammates list
+MainTab:AddButton({
+    Name = "Limpar Lista de Aliados",
+    Callback = function()
+        teammatesList = {}
+        OrionLib:MakeNotification({
+            Name = "Lista Limpa",
+            Content = "Todos os aliados foram removidos da lista",
+            Image = "rbxassetid://4483345998",
+            Time = 3
+        })
+    end    
+})
+
+-- Info Section
+local InfoSection = MainTab:AddSection({
+    Name = "Informações"
+})
+
+-- Status paragraph
+local StatusParagraph = MainTab:AddParagraph("Status", "Pronto para usar")
+
+-- Teammates paragraph
+local TeammatesParagraph = MainTab:AddParagraph("Aliados Atuais", "Nenhum")
+
+-- Update status and teammates display
+spawn(function()
+    while wait(1) do
+        if antiToolEnabled then
+            StatusParagraph:Set("Status", "Detector Ativo - Monitorando...")
+        else
+            StatusParagraph:Set("Status", "Detector Desativado")
+        end
+        
+        -- Update teammates display
+        local teammateNames = {}
+        
+        for name, _ in pairs(teammatesList) do
+            table.insert(teammateNames, name)
+        end
+        
+        if #teammateNames > 0 then
+            TeammatesParagraph:Set("Aliados Atuais", table.concat(teammateNames, ", "))
+        else
+            TeammatesParagraph:Set("Aliados Atuais", "Nenhum")
+        end
+    end
+end)
+
+-- Initialize Orion
+OrionLib:Init()
